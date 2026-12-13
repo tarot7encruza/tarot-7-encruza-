@@ -44,7 +44,7 @@ async function scanClientImage(file){
  const status=$('#scanStatus'),btn=$('#scanClient');btn.disabled=true;
  let worker=null;
  try{
-  status.textContent='Preparando imagem e leitor...';
+  status.textContent='Preparando leitor...';
   if(!window.Tesseract){
    await new Promise((resolve,reject)=>{
     const script=document.createElement('script');
@@ -53,56 +53,59 @@ async function scanClientImage(file){
     document.head.appendChild(script);
    });
   }
-  const createWorker=window.Tesseract?.createWorker;
-  if(typeof createWorker!=='function')throw new Error('O leitor não iniciou. Atualize a página e tente novamente.');
-  worker=await createWorker('por',1,{logger:m=>{
-   if(m.status==='loading tesseract core')status.textContent='Preparando leitor...';
-   else if(m.status==='loading language traineddata')status.textContent='Carregando português...';
-   else if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';
-  }});
-  const result=await worker.recognize(file);
-  const data=result.data||{};
-  const lines=(data.lines||[]).map(line=>({text:String(line.text||'').trim(),confidence:Number(line.confidence||0)})).filter(x=>x.text);
-  if(!lines.length)(data.text||'').split(/\r?\n/).forEach(text=>{if(text.trim())lines.push({text:text.trim(),confidence:50})});
-  const ignored=/^(whats(app)?|telefone|celular|contato|pix|cliente|nome( completo)?|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa|informações|dados)$/i;
-  const phones=[];
-  const addPhone=(raw,index,confidence)=>{
-   let digits=String(raw||'').replace(/\D/g,'');
-   if(digits.startsWith('55')&&(digits.length===12||digits.length===13))digits=digits.slice(2);
-   if(digits.length!==10&&digits.length!==11)return;
-   const ddd=Number(digits.slice(0,2));
-   if(ddd<11||ddd>99)return;
-   if(!phones.some(p=>p.digits===digits))phones.push({digits,index,confidence});
-  };
-  lines.forEach((line,index)=>{
-   const matches=line.text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g)||[];
-   matches.forEach(raw=>addPhone(raw,index,line.confidence));
-   const compact=line.text.replace(/\D/g,'');
-   if(compact.length===10||compact.length===11||compact.length===12||compact.length===13)addPhone(compact,index,line.confidence);
+  if(typeof window.Tesseract?.createWorker!=='function')throw new Error('O leitor OCR não iniciou. Atualize a página.');
+  worker=await window.Tesseract.createWorker('por',1,{
+   workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+   corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+   langPath:'https://tessdata.projectnaptha.com/4.0.0',
+   logger:m=>{if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';}
   });
-  const wholeText=String(data.text||lines.map(x=>x.text).join(' '));
-  const wholeMatches=wholeText.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g)||[];
-  wholeMatches.forEach(raw=>addPhone(raw,0,45));
-  const chosenPhone=phones.sort((a,b)=>b.confidence-a.confidence)[0];
-  const names=lines.map((line,index)=>{
+  const normal=await worker.recognize(file,{rotateAuto:true});
+  const normalText=String(normal.data?.text||'');
+  const lines=(normal.data?.lines||[]).map((x,i)=>({text:String(x.text||'').trim(),confidence:Number(x.confidence||45),index:i})).filter(x=>x.text);
+  if(!lines.length)normalText.split(/\r?\n/).forEach((t,i)=>{if(t.trim())lines.push({text:t.trim(),confidence:45,index:i})});
+  const ignored=/(whats(app)?|telefone|celular|contato|pix|cliente|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa|informações|dados)/i;
+  const names=lines.map(line=>{
    const clean=line.text.replace(/\d/g,' ').replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
    const words=clean.split(' ').filter(Boolean);
-   if(!clean||ignored.test(clean)||words.length<1||words.length>5||clean.length<3||clean.length>48||line.confidence<25)return null;
-   if(words.some(w=>w.length<2))return null;
-   if(/(whats|telefone|celular|contato|mensagem|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo)/i.test(clean))return null;
-   const distance=chosenPhone?Math.abs(index-chosenPhone.index):99;
-   const above=chosenPhone&&index<chosenPhone.index?2:0;
-   const score=(chosenPhone?Math.max(0,7-distance)*2:0)+above+Math.min(words.length,3)+line.confidence/50;
-   return {clean,score,confidence:line.confidence};
+   if(!clean||ignored.test(clean)||words.length<1||words.length>5||clean.length<3||clean.length>48||line.confidence<20||words.some(w=>w.length<2))return null;
+   return {clean,score:line.confidence/20+Math.min(words.length,3),confidence:line.confidence};
   }).filter(Boolean).sort((a,b)=>b.score-a.score);
-  const bestName=names[0];
-  const chosenName=bestName&&(bestName.confidence>=25)&&(!chosenPhone||bestName.score>=3)?bestName.clean:'';
+  const chosenName=names[0]?.clean||'';
+  status.textContent='Conferindo número...';
+  await worker.setParameters({tessedit_char_whitelist:'0123456789+()- .',tessedit_pageseg_mode:'11'});
+  const numeric=await worker.recognize(file,{rotateAuto:true});
+  const numericText=String(numeric.data?.text||'');
+  const numericLines=(numeric.data?.lines||[]).map(x=>String(x.text||'')).filter(Boolean);
+  const dddValid=new Set('11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99'.split(' '));
+  const candidates=[];
+  const addDigits=(raw,confidence)=>{
+   let d=String(raw||'').replace(/\D/g,'');
+   if(d.startsWith('55')&&(d.length===12||d.length===13))d=d.slice(2);
+   if(d.length!==10&&d.length!==11)return;
+   const ddd=d.slice(0,2),subscriber=d.slice(2);
+   if(!dddValid.has(ddd))return;
+   if(d.length===11&&!subscriber.startsWith('9'))return;
+   if(d.length===10&&!/^[2-5]/.test(subscriber))return;
+   if(!candidates.some(x=>x.number===d))candidates.push({number:d,confidence});
+  };
+  const allNumericLines=[...numericLines,...numericText.split(/\r?\n/)];
+  allNumericLines.forEach(line=>{
+   const digits=line.replace(/\D/g,'');
+   [digits,...(digits.length>11?[digits.slice(0,11),digits.slice(-11),digits.slice(0,10),digits.slice(-10)]:[])].forEach(d=>addDigits(d,65));
+  });
+  const joined=allNumericLines.map(x=>x.replace(/\D/g,'')).filter(Boolean);
+  for(let i=0;i<joined.length-1;i++)addDigits(joined[i]+joined[i+1],45);
+  const rawMatches=(normalText+' '+numericText).match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g)||[];
+  rawMatches.forEach(x=>addDigits(x,55));
+  candidates.sort((a,b)=>b.confidence-a.confidence);
+  const chosenPhone=candidates[0]?.number||'';
   if(chosenName)$('#cname').value=chosenName;
-  if(chosenPhone)$('#cphone').value=chosenPhone.digits;
-  if(!chosenName&&!chosenPhone)status.textContent='Não consegui ler os dados. Tente uma imagem nítida, sem reflexo, mostrando o nome e o telefone.';
-  else if(!chosenName)status.textContent='Telefone identificado. Nome não ficou legível; preencha manualmente.';
-  else if(!chosenPhone)status.textContent='Nome identificado. Telefone não ficou legível; preencha manualmente.';
-  else status.textContent='Leitura concluída. Confira os dois campos antes de salvar.';
+  if(chosenPhone)$('#cphone').value=chosenPhone;
+  if(chosenName&&chosenPhone)status.textContent='Nome e telefone lidos. Confira os dados antes de salvar.';
+  else if(chosenName)status.textContent='Nome identificado; número não ficou legível. Confira a imagem e digite o telefone.';
+  else if(chosenPhone)status.textContent='Telefone identificado; nome não ficou legível. Confira a imagem e digite o nome.';
+  else status.textContent='Não consegui identificar nome ou telefone. Use uma imagem nítida, aproximada e com os dados visíveis.';
  }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');}
  finally{if(worker)try{await worker.terminate()}catch{}btn.disabled=false;$('#scanFile').value='';}
 }
