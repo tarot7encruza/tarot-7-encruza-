@@ -1,4 +1,4 @@
-const CACHE = "tarot-7-encruza-v2";
+const CACHE = "tarot-7-encruza-v3";
 const ASSETS = ["/", "/manifest.json", "/tarot-7-encruza-icon-branco-512.png"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
