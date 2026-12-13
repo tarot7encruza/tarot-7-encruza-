@@ -45,7 +45,7 @@ async function scanClientImage(file){
  btn.disabled=true;
  let worker=null;
  try{
-  status.textContent='Preparando leitor...';
+  status.textContent='Preparando imagem e leitor...';
   if(!window.Tesseract){
    await new Promise((resolve,reject)=>{
     const script=document.createElement('script');
@@ -61,23 +61,42 @@ async function scanClientImage(file){
     workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
     corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
     langPath:'https://tessdata.projectnaptha.com/4.0.0',
-    logger:m=>{if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';}
+    logger:m=>{if(m.status==='recognizing text')status.textContent='Reconhecendo texto... '+Math.round((m.progress||0)*100)+'%';}
    });
   }
   worker=await scannerWorkerPromise;
-  // Uma única leitura preserva o texto completo: a leitura numérica separada
-  // alterava os parâmetros do mesmo worker e podia prejudicar as próximas imagens.
-  await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:'11'});
-  const result=await worker.recognize(file,{rotateAuto:true});
-  const fullText=String(result.data?.text||'');
-  const lines=(result.data?.lines||[]).map(x=>({
-   text:String(x.text||'').replace(/\s+/g,' ').trim(),
-   confidence:Number(x.confidence||0)
-  })).filter(x=>x.text);
-  if(!lines.length)fullText.split(/\r?\n/).forEach(text=>{if(text.trim())lines.push({text:text.trim(),confidence:0})});
-
-  // Só aceita uma linha com aparência de nome e confiança razoável.
-  // Evita transformar frases da interface ou ruído do OCR em nome de cliente.
+  // Amplia e melhora contraste sem enviar a imagem para nenhum servidor.
+  const source=await createImageBitmap(file);
+  const scale=Math.min(2.5,Math.max(1,1800/Math.max(source.width,source.height)));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.round(source.width*scale);canvas.height=Math.round(source.height*scale);
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(source,0,0,canvas.width,canvas.height);
+  source.close?.();
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height),d=pixels.data;
+  for(let i=0;i<d.length;i+=4){
+   const gray=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+   const enhanced=Math.max(0,Math.min(255,(gray-128)*1.35+128));
+   d[i]=d[i+1]=d[i+2]=enhanced;
+  }
+  ctx.putImageData(pixels,0,0);
+  const prepared=canvas;
+  const allText=[];
+  const allLines=[];
+  // Duas segmentações complementares: texto disperso e bloco/linha de contato.
+  for(const psm of ['11','6']){
+   await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:psm,preserve_interword_spaces:'1'});
+   const result=await worker.recognize(psm==='11'?file:prepared);
+   const txt=String(result.data?.text||'');
+   if(txt)allText.push(txt);
+   (result.data?.lines||[]).forEach(x=>{
+    const text=String(x.text||'').replace(/\s+/g,' ').trim();
+    if(text)allLines.push({text,confidence:Number(x.confidence||0)});
+   });
+  }
+  const fullText=allText.join('\n');
+  const lines=allLines.length?allLines:fullText.split(/\r?\n/).filter(x=>x.trim()).map(text=>({text:text.trim(),confidence:0}));
+  // Aceita também nomes de uma só palavra, como Ricardo.
   const ignored=/(whats(app)?|telefone|celular|contato|pix|cliente|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa|informações|dados|recado|sobre|bloqueados|grupos)/i;
   const nameCandidates=lines.map(line=>{
    const clean=line.text.replace(/[0-9]/g,' ').replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
@@ -87,19 +106,16 @@ async function scanClientImage(file){
     const vowels=(letters.match(/[aeiouáéíóúâêôãõ]/gi)||[]).length;
     return letters.length>=2&&vowels>=1&&vowels/letters.length>=0.2;
    });
-   if(!clean||ignored.test(clean)||words.length<2||words.length>4||clean.length<5||clean.length>42||line.confidence<55||!plausible)return null;
+   if(!clean||ignored.test(clean)||words.length<1||words.length>4||clean.length<2||clean.length>42||line.confidence<30||!plausible)return null;
    if(/^[A-ZÀ-Ý ]+$/.test(clean)&&words.some(w=>w.length>12))return null;
    return {name:clean,score:line.confidence+Math.min(words.length,3)*2};
   }).filter(Boolean).sort((a,b)=>b.score-a.score);
   const chosenName=nameCandidates[0]?.name||'';
-
-  // Localiza números brasileiros no texto integral, sem concatenar linhas
-  // diferentes (o que poderia criar um telefone inexistente).
   const dddValid=new Set('11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99'.split(' '));
   const phoneCandidates=[];
-  const phonePattern=/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g;
-  const phoneMatches=fullText.match(phonePattern)||[];
-  for(const raw of phoneMatches){
+  // Captura o telefone mesmo quando o OCR separa o DDD do número ou troca pontuação.
+  const phonePattern=/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s().-]*)?(?:9\s*\d{4}|[2-5]\s*\d{3})[\s.-]*\d{4}/g;
+  for(const raw of (fullText.match(phonePattern)||[])){
    let digits=raw.replace(/\D/g,'');
    if(digits.startsWith('55')&&(digits.length===12||digits.length===13))digits=digits.slice(2);
    if((digits.length!==10&&digits.length!==11)||!dddValid.has(digits.slice(0,2)))continue;
@@ -110,17 +126,14 @@ async function scanClientImage(file){
   }
   const chosenPhone=phoneCandidates[0]||'';
   if(chosenName)$('#cname').value=chosenName;
-  else $('#cname').value='';
   if(chosenPhone)$('#cphone').value=chosenPhone;
-  else $('#cphone').value='';
   if(chosenName&&chosenPhone)status.textContent='Nome e telefone identificados. Confira os dados antes de salvar.';
-  else if(chosenName)status.textContent='Nome identificado; telefone não ficou legível. Digite o número manualmente.';
-  else if(chosenPhone)status.textContent='Telefone identificado; nome não ficou legível. Digite o nome manualmente.';
-  else status.textContent='Não consegui ler os dados com segurança. Aproxime a imagem, deixe nome e telefone nítidos e tente novamente.';
+  else if(chosenName)status.textContent='Nome identificado; telefone não ficou legível. Confira ou digite o número.';
+  else if(chosenPhone)status.textContent='Telefone identificado; nome não ficou legível. Confira ou digite o nome.';
+  else status.textContent='Não consegui identificar os dados. Tente uma foto mais próxima, nítida e sem reflexo.';
  }catch(err){
   status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');
   if(worker){try{await worker.terminate()}catch{}}
-  // Limpa também uma inicialização rejeitada antes de worker receber valor.
   scannerWorkerPromise=null;
  }finally{
   btn.disabled=false;
