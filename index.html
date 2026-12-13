@@ -8,7 +8,7 @@ const db=createClient(URL,ANON,{project:PROJECT});
 const $=s=>document.querySelector(s), money=n=>Number(n||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm=s=>String(s||'').replace(/\D/g,'');
-let user=null,clients=[],visits=[],payments=[],expenses=[],categories=[],page='Início',busy=false,financeDate='',financeMonth='',financeYear='';
+let scannerWorkerPromise=null;let user=null,clients=[],visits=[],payments=[],expenses=[],categories=[],page='Início',busy=false,financeDate='',financeMonth='',financeYear='';
 const nav=['Início','Clientes','Financeiro','Marketing','Relatórios'];
 function setMsg(id,msg){const el=$(id);if(el)el.textContent=msg||''}
 function showAuth(message=''){
@@ -54,12 +54,14 @@ async function scanClientImage(file){
    });
   }
   if(typeof window.Tesseract?.createWorker!=='function')throw new Error('O leitor OCR não iniciou. Atualize a página.');
-  worker=await window.Tesseract.createWorker('por',1,{
+  if(!scannerWorkerPromise)scannerWorkerPromise=window.Tesseract.createWorker('por',1,{
    workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
    corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
    langPath:'https://tessdata.projectnaptha.com/4.0.0',
    logger:m=>{if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';}
   });
+  worker=await scannerWorkerPromise;
+  await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:'3'});
   const normal=await worker.recognize(file,{rotateAuto:true});
   const normalText=String(normal.data?.text||'');
   const lines=(normal.data?.lines||[]).map((x,i)=>({text:String(x.text||'').trim(),confidence:Number(x.confidence||45),index:i})).filter(x=>x.text);
@@ -106,8 +108,8 @@ async function scanClientImage(file){
   else if(chosenName)status.textContent='Nome identificado; número não ficou legível. Confira a imagem e digite o telefone.';
   else if(chosenPhone)status.textContent='Telefone identificado; nome não ficou legível. Confira a imagem e digite o nome.';
   else status.textContent='Não consegui identificar nome ou telefone. Use uma imagem nítida, aproximada e com os dados visíveis.';
- }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');}
- finally{if(worker)try{await worker.terminate()}catch{}btn.disabled=false;$('#scanFile').value='';}
+ }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');if(worker){try{await worker.terminate()}catch{}scannerWorkerPromise=null;}}
+ finally{btn.disabled=false;$('#scanFile').value='';}
 }
 async function addExpense(){const desc=$('#edesc').value.trim(),value=Number($('#evalue').value),cat=$('#ecat').value,date=$('#edate').value;if(!desc||!value||value<=0||!cat)return alert('Preencha descrição, valor e categoria.');const r=await db.from('despesas').insert({descricao:desc,valor,categoria_id:cat,data:date||new Date().toISOString().slice(0,10)});if(r.error)return alert('Erro ao salvar despesa: '+r.error.message);await loadData()}
 function dddState(phone){const d=(phone||'').replace(/\\D/g,'').slice(0,2);const map={'11':'SP','12':'SP','13':'SP','14':'SP','15':'SP','16':'SP','17':'SP','18':'SP','19':'SP','21':'RJ','22':'RJ','24':'RJ','27':'ES','28':'ES','31':'MG','32':'MG','33':'MG','34':'MG','35':'MG','37':'MG','38':'MG','41':'PR','42':'PR','43':'PR','44':'PR','45':'PR','46':'PR','47':'SC','48':'SC','49':'SC','51':'RS','53':'RS','54':'RS','55':'RS','61':'DF','62':'GO','64':'GO','63':'TO','65':'MT','66':'MT','67':'MS','68':'AC','69':'RO','71':'BA','73':'BA','74':'BA','75':'BA','77':'BA','79':'SE','81':'PE','87':'PE','82':'AL','83':'PB','84':'RN','85':'CE','88':'CE','86':'PI','89':'PI','91':'PA','93':'PA','94':'PA','92':'AM','97':'AM','95':'RR','96':'AP','98':'MA','99':'MA'};return map[d]||'Não identificado'}
