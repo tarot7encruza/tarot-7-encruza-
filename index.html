@@ -66,17 +66,23 @@ async function scanClientImage(file){
   if(!lines.length)(data.text||'').split(/\r?\n/).forEach(text=>{if(text.trim())lines.push({text:text.trim(),confidence:50})});
   const ignored=/^(whats(app)?|telefone|celular|contato|pix|cliente|nome( completo)?|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa|informações|dados)$/i;
   const phones=[];
+  const addPhone=(raw,index,confidence)=>{
+   let digits=String(raw||'').replace(/\D/g,'');
+   if(digits.startsWith('55')&&(digits.length===12||digits.length===13))digits=digits.slice(2);
+   if(digits.length!==10&&digits.length!==11)return;
+   const ddd=Number(digits.slice(0,2));
+   if(ddd<11||ddd>99)return;
+   if(!phones.some(p=>p.digits===digits))phones.push({digits,index,confidence});
+  };
   lines.forEach((line,index)=>{
-   const matches=line.text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?\d[\d\s().-]{6,}\d/g)||[];
-   matches.forEach(raw=>{
-    let digits=raw.replace(/\D/g,'');
-    if(digits.startsWith('55')&&(digits.length===12||digits.length===13))digits=digits.slice(2);
-    if(digits.length!==10&&digits.length!==11)return;
-    const ddd=Number(digits.slice(0,2));
-    if(ddd<11||ddd>99)return;
-    if(!phones.some(p=>p.digits===digits))phones.push({digits,index,confidence:line.confidence});
-   });
+   const matches=line.text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g)||[];
+   matches.forEach(raw=>addPhone(raw,index,line.confidence));
+   const compact=line.text.replace(/\D/g,'');
+   if(compact.length===10||compact.length===11||compact.length===12||compact.length===13)addPhone(compact,index,line.confidence);
   });
+  const wholeText=String(data.text||lines.map(x=>x.text).join(' '));
+  const wholeMatches=wholeText.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?(?:9\d{4}|[2-5]\d{3})[\s.-]?\d{4}/g)||[];
+  wholeMatches.forEach(raw=>addPhone(raw,0,45));
   const chosenPhone=phones.sort((a,b)=>b.confidence-a.confidence)[0];
   const names=lines.map((line,index)=>{
    const clean=line.text.replace(/\d/g,' ').replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
