@@ -44,30 +44,28 @@ async function scanClientImage(file){
  const status=$('#scanStatus'),btn=$('#scanClient');btn.disabled=true;
  let worker=null;
  try{
-  status.textContent='Carregando leitor de texto...';
+  status.textContent='Preparando imagem e leitor...';
   if(!window.Tesseract){
    await new Promise((resolve,reject)=>{
     const script=document.createElement('script');
     script.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-    script.onload=resolve;script.onerror=()=>reject(new Error('Não foi possível baixar o leitor. Confira a internet e tente novamente.'));
+    script.onload=resolve;script.onerror=()=>reject(new Error('Não foi possível carregar o leitor. Confira a internet.'));
     document.head.appendChild(script);
    });
   }
   const createWorker=window.Tesseract?.createWorker;
-  if(typeof createWorker!=='function')throw new Error('O leitor foi carregado, mas não iniciou. Tente atualizar a página.');
-  worker=await createWorker('por',1,{
-   logger:m=>{
-    if(m.status==='loading tesseract core')status.textContent='Preparando leitor...';
-    else if(m.status==='loading language traineddata')status.textContent='Baixando idioma português...';
-    else if(m.status==='initializing api')status.textContent='Iniciando leitor...';
-    else if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';
-   }
-  });
+  if(typeof createWorker!=='function')throw new Error('O leitor não iniciou. Atualize a página e tente novamente.');
+  worker=await createWorker('por',1,{logger:m=>{
+   if(m.status==='loading tesseract core')status.textContent='Preparando leitor...';
+   else if(m.status==='loading language traineddata')status.textContent='Carregando português...';
+   else if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';
+  }});
   const result=await worker.recognize(file);
-  const data=result.data||{},rawLines=(data.lines||[]).map(line=>({text:String(line.text||'').trim(),confidence:Number(line.confidence||0)})).filter(x=>x.text);
-  const lines=rawLines.length?rawLines:(data.text||'').split(/\r?\n/).map(text=>({text:text.trim(),confidence:55})).filter(x=>x.text);
-  const ignored=/(whats(app)?|telefone|celular|contato|pix|cliente|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa)/i;
-  const phoneCandidates=[];
+  const data=result.data||{};
+  const lines=(data.lines||[]).map(line=>({text:String(line.text||'').trim(),confidence:Number(line.confidence||0)})).filter(x=>x.text);
+  if(!lines.length)(data.text||'').split(/\r?\n/).forEach(text=>{if(text.trim())lines.push({text:text.trim(),confidence:50})});
+  const ignored=/^(whats(app)?|telefone|celular|contato|pix|cliente|nome( completo)?|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa|informações|dados)$/i;
+  const phones=[];
   lines.forEach((line,index)=>{
    const matches=line.text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?\d[\d\s().-]{6,}\d/g)||[];
    matches.forEach(raw=>{
@@ -76,28 +74,29 @@ async function scanClientImage(file){
     if(digits.length!==10&&digits.length!==11)return;
     const ddd=Number(digits.slice(0,2));
     if(ddd<11||ddd>99)return;
-    const score=(digits.length===11?3:2)+(line.confidence/100)+( /(whats|celular|telefone|contato)/i.test(line.text)?2:0);
-    phoneCandidates.push({digits,index,score});
+    if(!phones.some(p=>p.digits===digits))phones.push({digits,index,confidence:line.confidence});
    });
   });
-  phoneCandidates.sort((a,b)=>b.score-a.score);
-  const chosenPhone=phoneCandidates[0];
-  const nameCandidates=lines.map((line,index)=>{
-   const clean=line.text.replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
+  const chosenPhone=phones.sort((a,b)=>b.confidence-a.confidence)[0];
+  const names=lines.map((line,index)=>{
+   const clean=line.text.replace(/\d/g,' ').replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
    const words=clean.split(' ').filter(Boolean);
-   if(!clean||/\d/.test(line.text)||ignored.test(clean)||words.length<2||words.length>5||clean.length<6||clean.length>45||line.confidence<55)return null;
+   if(!clean||ignored.test(clean)||words.length<1||words.length>5||clean.length<3||clean.length>48||line.confidence<25)return null;
    if(words.some(w=>w.length<2))return null;
-   const proximity=chosenPhone?Math.max(0,4-Math.abs(index-chosenPhone.index)):0;
-   const score=proximity*2+Math.min(words.length,3)+line.confidence/35+(words.every(w=>/^[A-ZÀ-Ý]/.test(w))?1:0);
-   return {clean,score};
+   if(/(whats|telefone|celular|contato|mensagem|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo)/i.test(clean))return null;
+   const distance=chosenPhone?Math.abs(index-chosenPhone.index):99;
+   const above=chosenPhone&&index<chosenPhone.index?2:0;
+   const score=(chosenPhone?Math.max(0,7-distance)*2:0)+above+Math.min(words.length,3)+line.confidence/50;
+   return {clean,score,confidence:line.confidence};
   }).filter(Boolean).sort((a,b)=>b.score-a.score);
-  const chosenName=nameCandidates[0]&&nameCandidates[0].score>=4?nameCandidates[0].clean:'';
+  const bestName=names[0];
+  const chosenName=bestName&&(bestName.confidence>=25)&&(!chosenPhone||bestName.score>=3)?bestName.clean:'';
   if(chosenName)$('#cname').value=chosenName;
   if(chosenPhone)$('#cphone').value=chosenPhone.digits;
-  if(!chosenName&&!chosenPhone)status.textContent='Não consegui identificar com segurança. Tente aproximar a imagem e deixar o nome e telefone bem visíveis.';
-  else if(!chosenName)status.textContent='Telefone identificado. Não encontrei um nome confiável; preencha o nome manualmente.';
-  else if(!chosenPhone)status.textContent='Nome identificado. Não encontrei um telefone brasileiro válido; preencha o número manualmente.';
-  else status.textContent='Leitura concluída. Confira nome e telefone antes de salvar.';
+  if(!chosenName&&!chosenPhone)status.textContent='Não consegui ler os dados. Tente uma imagem nítida, sem reflexo, mostrando o nome e o telefone.';
+  else if(!chosenName)status.textContent='Telefone identificado. Nome não ficou legível; preencha manualmente.';
+  else if(!chosenPhone)status.textContent='Nome identificado. Telefone não ficou legível; preencha manualmente.';
+  else status.textContent='Leitura concluída. Confira os dois campos antes de salvar.';
  }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');}
  finally{if(worker)try{await worker.terminate()}catch{}btn.disabled=false;$('#scanFile').value='';}
 }
