@@ -56,10 +56,12 @@ async function scanClientImage(file){
   const createWorker=window.Tesseract?.createWorker;
   if(typeof createWorker!=='function')throw new Error('O leitor foi carregado, mas não iniciou. Tente atualizar a página.');
   worker=await createWorker('por',1,{
-   logger:m=>{if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%'},
-   workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
-   corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
-   langPath:'https://tessdata.projectnaptha.com/4.0.0'
+   logger:m=>{
+    if(m.status==='loading tesseract core')status.textContent='Preparando leitor...';
+    else if(m.status==='loading language traineddata')status.textContent='Baixando idioma português...';
+    else if(m.status==='initializing api')status.textContent='Iniciando leitor...';
+    else if(m.status==='recognizing text')status.textContent='Lendo imagem... '+Math.round((m.progress||0)*100)+'%';
+   }
   });
   const result=await worker.recognize(file);
   const data=result.data||{},rawLines=(data.lines||[]).map(line=>({text:String(line.text||'').trim(),confidence:Number(line.confidence||0)})).filter(x=>x.text);
