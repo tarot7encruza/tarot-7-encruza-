@@ -68,11 +68,24 @@ async function scanClientImage(file){
   let phone=phoneMatch?phoneMatch[0].replace(/\D/g,''):'';
   if(phone.startsWith('55')&&phone.length>=12)phone=phone.slice(2);
   if(phone.length>11)phone=phone.slice(-11);
-  const nameLine=lines.find(line=>!line.match(/\d{4,}/)&&!/(whats|telefone|celular|contato|pix|cliente)/i.test(line)&&/[A-Za-zÀ-ÿ]{2,}/.test(line));
-  if(nameLine)$('#cname').value=nameLine.replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').trim();
+  const phoneLineIndex=lines.findIndex(line=>/\d{4,}/.test(line));
+  const ignored=/^(whats(app)?|telefone|celular|contato|pix|cliente|nome|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar)$/i;
+  const candidates=lines.map((line,index)=>{
+   const clean=line.replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
+   const words=clean.split(' ').filter(Boolean);
+   if(!clean||/\d{3,}/.test(line)||ignored.test(clean)||words.length<2||words.length>5||clean.length<5||clean.length>48)return null;
+   if(/(whats|telefone|celular|contato|pix|cliente|mensagem|ligar|perfil|editar|salvar|cancelar)/i.test(clean))return null;
+   const proximity=phoneLineIndex<0?0:Math.max(0,5-Math.abs(index-phoneLineIndex));
+   const letters=(clean.match(/[A-Za-zÀ-ÿ]/g)||[]).length;
+   const score=proximity*3+Math.min(words.length,3)+Math.min(letters/12,2)+(words.every(w=>/^[A-ZÀ-Ý]/.test(w))?2:0);
+   return {clean,score,index};
+  }).filter(Boolean).sort((a,b)=>b.score-a.score);
+  const nameLine=candidates[0]?.clean||'';
+  if(nameLine)$('#cname').value=nameLine;
   if(phone)$('#cphone').value=phone;
   if(!nameLine&&!phone)status.textContent='Não consegui identificar nome ou telefone. Tente uma imagem mais nítida e aproximada.';
-  else status.textContent='Leitura concluída. Confira e corrija nome e telefone antes de salvar.';
+  else if(!nameLine)status.textContent='Número identificado, mas não consegui localizar o nome. Deixe o nome visível perto do telefone e tente novamente.';
+  else status.textContent='Nome e telefone identificados. Confira e corrija os dados antes de salvar.';
  }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');}
  finally{if(worker)try{await worker.terminate()}catch{}btn.disabled=false;$('#scanFile').value='';}
 }
