@@ -62,30 +62,40 @@ async function scanClientImage(file){
    langPath:'https://tessdata.projectnaptha.com/4.0.0'
   });
   const result=await worker.recognize(file);
-  const textResult=result.data.text||'';
-  const lines=textResult.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const phoneMatch=textResult.match(/(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[\s.-]?\d{4}/);
-  let phone=phoneMatch?phoneMatch[0].replace(/\D/g,''):'';
-  if(phone.startsWith('55')&&phone.length>=12)phone=phone.slice(2);
-  if(phone.length>11)phone=phone.slice(-11);
-  const phoneLineIndex=lines.findIndex(line=>/\d{4,}/.test(line));
-  const ignored=/^(whats(app)?|telefone|celular|contato|pix|cliente|nome|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar)$/i;
-  const candidates=lines.map((line,index)=>{
-   const clean=line.replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
+  const data=result.data||{},rawLines=(data.lines||[]).map(line=>({text:String(line.text||'').trim(),confidence:Number(line.confidence||0)})).filter(x=>x.text);
+  const lines=rawLines.length?rawLines:(data.text||'').split(/\r?\n/).map(text=>({text:text.trim(),confidence:55})).filter(x=>x.text);
+  const ignored=/(whats(app)?|telefone|celular|contato|pix|cliente|nome completo|adicionar|mensagem|ligar|video|áudio|online|visto por último|perfil|editar|salvar|cancelar|chamada|pesquisar|conversa|status|catálogo|empresa)/i;
+  const phoneCandidates=[];
+  lines.forEach((line,index)=>{
+   const matches=line.text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?\d[\d\s().-]{6,}\d/g)||[];
+   matches.forEach(raw=>{
+    let digits=raw.replace(/\D/g,'');
+    if(digits.startsWith('55')&&(digits.length===12||digits.length===13))digits=digits.slice(2);
+    if(digits.length!==10&&digits.length!==11)return;
+    const ddd=Number(digits.slice(0,2));
+    if(ddd<11||ddd>99)return;
+    const score=(digits.length===11?3:2)+(line.confidence/100)+( /(whats|celular|telefone|contato)/i.test(line.text)?2:0);
+    phoneCandidates.push({digits,index,score});
+   });
+  });
+  phoneCandidates.sort((a,b)=>b.score-a.score);
+  const chosenPhone=phoneCandidates[0];
+  const nameCandidates=lines.map((line,index)=>{
+   const clean=line.text.replace(/[^A-Za-zÀ-ÿ .'-]/g,' ').replace(/\s+/g,' ').trim();
    const words=clean.split(' ').filter(Boolean);
-   if(!clean||/\d{3,}/.test(line)||ignored.test(clean)||words.length<2||words.length>5||clean.length<5||clean.length>48)return null;
-   if(/(whats|telefone|celular|contato|pix|cliente|mensagem|ligar|perfil|editar|salvar|cancelar)/i.test(clean))return null;
-   const proximity=phoneLineIndex<0?0:Math.max(0,5-Math.abs(index-phoneLineIndex));
-   const letters=(clean.match(/[A-Za-zÀ-ÿ]/g)||[]).length;
-   const score=proximity*3+Math.min(words.length,3)+Math.min(letters/12,2)+(words.every(w=>/^[A-ZÀ-Ý]/.test(w))?2:0);
-   return {clean,score,index};
+   if(!clean||/\d/.test(line.text)||ignored.test(clean)||words.length<2||words.length>5||clean.length<6||clean.length>45||line.confidence<55)return null;
+   if(words.some(w=>w.length<2))return null;
+   const proximity=chosenPhone?Math.max(0,4-Math.abs(index-chosenPhone.index)):0;
+   const score=proximity*2+Math.min(words.length,3)+line.confidence/35+(words.every(w=>/^[A-ZÀ-Ý]/.test(w))?1:0);
+   return {clean,score};
   }).filter(Boolean).sort((a,b)=>b.score-a.score);
-  const nameLine=candidates[0]?.clean||'';
-  if(nameLine)$('#cname').value=nameLine;
-  if(phone)$('#cphone').value=phone;
-  if(!nameLine&&!phone)status.textContent='Não consegui identificar nome ou telefone. Tente uma imagem mais nítida e aproximada.';
-  else if(!nameLine)status.textContent='Número identificado, mas não consegui localizar o nome. Deixe o nome visível perto do telefone e tente novamente.';
-  else status.textContent='Nome e telefone identificados. Confira e corrija os dados antes de salvar.';
+  const chosenName=nameCandidates[0]&&nameCandidates[0].score>=4?nameCandidates[0].clean:'';
+  if(chosenName)$('#cname').value=chosenName;
+  if(chosenPhone)$('#cphone').value=chosenPhone.digits;
+  if(!chosenName&&!chosenPhone)status.textContent='Não consegui identificar com segurança. Tente aproximar a imagem e deixar o nome e telefone bem visíveis.';
+  else if(!chosenName)status.textContent='Telefone identificado. Não encontrei um nome confiável; preencha o nome manualmente.';
+  else if(!chosenPhone)status.textContent='Nome identificado. Não encontrei um telefone brasileiro válido; preencha o número manualmente.';
+  else status.textContent='Leitura concluída. Confira nome e telefone antes de salvar.';
  }catch(err){status.textContent='Falha no scanner: '+(err?.message||'erro desconhecido');}
  finally{if(worker)try{await worker.terminate()}catch{}btn.disabled=false;$('#scanFile').value='';}
 }
